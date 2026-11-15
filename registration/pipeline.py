@@ -1,23 +1,19 @@
 """基于 :mod:`model` 的点云配准流水线：PointNetLK 粗配准 + PyTorch3D ICP 精配准。
 
-设计说明（相对旧版的重构）：
-- 所有「算法/计算」部分已全部下沉到 :mod:`model`：
-    - PointNet 全局特征网络  -> :func:`model.pointnet.create_pointnet`（内置
-      ``lk`` / ``yanx27`` 两种风格的自动适配，含输入转置、元组取值）；
-    - 粗配准（SE(3) 李代数）-> :class:`model.pointnetlk.PointNetLK`；
-    - SE(3)/SO(3) 算子       -> :mod:`lie.se3` / :mod:`lie.so3`。
-  registration 不再复刻任何旋转/平移公式，也不维护 torch 版 ICP。
-- 本模块只做「编排」：
-    1. 用 ``PointNetLK`` 对 ``src`` 与 ``tgt`` 做粗配准，得到粗位姿；
+设计说明：
+- 算法/网络在 :mod:`model`，李群算子在 :mod:`lie`；本模块只做「编排」：
+    1. 用粗配准网络（``version="v2"`` 默认，即 PointNetLKV2；``"lk"`` 为论文
+       复刻的 PointNetLK）估计 ``src -> tgt`` 的位姿；
     2. 把粗位姿作为初值，交给 ``pytorch3d.ops.iterative_closest_point`` 精化；
     3. 组合两次变换，返回最终刚体位姿。
-- 因此旧的 ``registration.adapters`` 不再需要 —— 两种 PointNet 风格的
-  输入规范化已由 :class:`model.pointnet.PointNet` 兼容层统一处理。
+- 设备策略：自建特征网络时默认 GPU（``utils.device.get_default_device``，无 GPU
+  自动回退 CPU）；传入现成网络时跟随其参数所在设备；:meth:`register` 会把输入
+  点云搬到该设备，调用方无需自己保证 CPU/GPU 一致。
 
 用法：
     >>> from registration.pipeline import PointCloudRegistrationPipeline
-    >>> pipe = PointCloudRegistrationPipeline()            # 默认 lk 风格编码器
-    >>> out = pipe.register(src, tgt)                      # src/tgt 为 (N,3) 点云
+    >>> pipe = PointCloudRegistrationPipeline(style="pn2", num_points=1024)
+    >>> out = pipe.register(src, tgt)          # src/tgt: (N,3) 或 (B,N,3)
     >>> R, t = out["R_fine"], out["T_fine"]
 """
 
@@ -28,8 +24,12 @@ from typing import Optional
 import torch
 from torch import Tensor
 
-from model.pointnet import PointNet, create_pointnet, STYLE_LK
+from model.pointnet_adapter import STYLE_LK
 from model.pointnetlk import PointNetLK
+from model.pointnetlk_v2 import PointNetLKV2
+from utils.builders import build_pointnet
+from utils.checkpoints import normalize_version
+from utils.device import module_device
 
 
 def _run_pytorch3d_icp(
@@ -163,24 +163,41 @@ def iterative_fine(
     }
 
 
-class PointCloudRegistrationPipeline:
-    """粗配准(PointNetLK) + 精配准(PyTorch3D ICP) 一体化流程。
+def _first(x: object) -> object:
+    """取批维的第 0 个样本；标量（bool / 0 维张量）原样返回。
 
-    通过 :class:`model.pointnet.PointNet` 兼容层统一管理 lk/yanx27 两种
-    PointNet；粗配准用 :class:`model.pointnetlk.PointNetLK`，精细配准用
-    :func:`iterative_fine`。
+    ``PointCloudRegistrationPipeline.register`` 在单样本输入时，会把外部补过批维
+    的 (1, N, 3) 交给 :func:`iterative_fine`，后者不会再压平，因此这里统一按
+    「单样本」契约压平精配准结果。
+    """
+    if isinstance(x, torch.Tensor) and x.dim() > 0:
+        return x[0]
+    if isinstance(x, list):
+        return x[0] if x else None
+    return x
+
+
+class PointCloudRegistrationPipeline:
+    """粗配准（PointNetLK / PointNetLKV2）+ 精配准（PyTorch3D ICP）一体化流程。
+
+    特征主干通过 :func:`utils.builders.build_pointnet` 统一构造（兼容
+    ``lk`` / ``yanx27`` / ``pn2`` / ``pn2_msg`` 四种风格，后两者为 PointNet++）。
 
     Attributes:
-        pointnet: 已包装的特征网络（:class:`model.pointnet.PointNet`）。
-        lk:       粗配准用的 :class:`model.pointnetlk.PointNetLK` 实例。
+        pointnet: 特征网络（:class:`model.pointnet_adapter.PointNet`）。
+        lk:       粗配准网络（PointNetLK 或 PointNetLKV2，由 ``version`` 决定）。
+        device:   网络所在设备；``register`` 会把输入点云搬到该设备。
+        version:  粗配准网络版本（``lk`` / ``v2``）。
     """
 
     def __init__(
         self,
-        pointnet: Optional[PointNet] = None,
+        pointnet: Optional[object] = None,
         *,
+        version: str = "v2",
         style: str = STYLE_LK,
         dim_k: int = 1024,
+        device: str | None = None,
         max_coarse_iter: int = 10,
         coarse_xtol: float = 1.0e-7,
         **pointnet_kwargs: object,
@@ -188,23 +205,34 @@ class PointCloudRegistrationPipeline:
         """构造流水线。
 
         Args:
-            pointnet: 现成的 :class:`model.pointnet.PointNet` 实例；若为
-                None，则按 style/dim_k 自动构造。
-            style: 点 net 为 None 时使用的编码器风格（lk 或 yanx27）。
-            dim_k: 全局特征维度（默认 1024）。
-            max_coarse_iter: PointNetLK 粗配准最大迭代次数。
+            pointnet: 现成的特征网络（PointNet 兼容包装器）。为 None 时按
+                style/device 自动构造。
+            version: 粗配准网络版本：``v2`` = PointNetLKV2（默认），``lk`` = PointNetLK
+                （也接受 ``pointnetlk`` / ``pointnetlkv2``）。
+            style: 自建特征网络时使用的编码器风格（lk / yanx27 / pn2 / pn2_msg）。
+            dim_k: 全局特征维度（默认 1024，仅 ``lk`` 风格使用）。
+            device: 自建网络时的目标设备；None 表示 GPU 优先、无 GPU 回退 CPU。
+                传入现成 ``pointnet`` 时忽略此参数（跟随网络参数所在设备）。
+            max_coarse_iter: 粗配准最大迭代次数。
             coarse_xtol: 粗配准收敛阈值（twist 增量范数）。
-            **pointnet_kwargs: 传给 :func:`model.pointnet.create_pointnet` 的参数。
+            **pointnet_kwargs: 传给 :func:`utils.builders.build_pointnet` 的其余参数
+                （PointNet++ 可传 ``num_points`` / ``normal_channel``）。
         """
+        version = normalize_version(version)
+
         if pointnet is None:
-            pointnet = create_pointnet(style=style, dim_k=dim_k, **pointnet_kwargs)
+            pointnet = build_pointnet(style=style, device=device, dim_k=dim_k,
+                                      **pointnet_kwargs)
         self.pointnet = pointnet
-        self.lk = PointNetLK(pointnet)
+        self.device = module_device(pointnet)
+        self.version = version
+        cls = PointNetLKV2 if version == "v2" else PointNetLK
+        self.lk = cls(pointnet).to(self.device)
         self.max_coarse_iter = max_coarse_iter
         self.coarse_xtol = coarse_xtol
 
     def _coarse(self, src: Tensor, tgt: Tensor):
-        """用 PointNetLK 求映射 src→tgt 的粗位姿。
+        """用粗配准网络求映射 src→tgt 的位姿。
 
         ``PointNetLK.forward(p0, p1)`` 估计使 ``g(p1) ≈ p0`` 的位姿 g，
         因此把 ``p0=tgt``、``p1=src`` 传入，得到把 src 对齐到 tgt 的变换。
@@ -226,7 +254,7 @@ class PointCloudRegistrationPipeline:
         max_icp_iter: int = 50,
         relative_rmse_thr: float = 5.0e-3,
         estimate_scale: bool = False,
-        verbose: bool = True,
+        verbose: bool = False,
     ) -> dict:
         """对 src 到 tgt 执行完整配准：先粗后精。
 
@@ -237,6 +265,10 @@ class PointCloudRegistrationPipeline:
             relative_rmse_thr: ICP 相对 RMSE 收敛阈值。
             estimate_scale:    是否估计缩放。
             verbose:           是否打印 ICP 细节。
+
+        Note:
+            输入会在本方法内被搬到 ``self.device``（GPU 默认），调用方不必保证
+            与网络同设备。
 
         Returns:
             dict：
@@ -249,13 +281,13 @@ class PointCloudRegistrationPipeline:
                 ``history``：                PointNetLK 的位姿序列 (M, B, 4, 4)。
             单样本输入时各张量压平（不带批维）。
         """
-        src = src.detach().float()
-        tgt = tgt.detach().float()
+        src = src.detach().to(device=self.device, dtype=torch.float32)
+        tgt = tgt.detach().to(device=self.device, dtype=torch.float32)
         single = src.dim() == 2
         S = src.unsqueeze(0) if single else src
         Tg = tgt.unsqueeze(0) if single else tgt
 
-        # 1. 粗配准（model.pointnetlk.PointNetLK）
+        # 1. 粗配准
         R_c, T_c, history = self._coarse(S, Tg)
 
         # 2. 精配准（pytorch3d ICP，以粗位姿为初值）
@@ -270,11 +302,11 @@ class PointCloudRegistrationPipeline:
         return {
             "R_coarse": R_c[0] if single else R_c,
             "T_coarse": T_c[0] if single else T_c,
-            "R_fine": fine["R"],
-            "T_fine": fine["T"],
-            "s_fine": fine["s"],
-            "rmse": fine["rmse"],
-            "converged": fine["converged"],
-            "Xt": fine["Xt"],
+            "R_fine": fine["R"] if not single else _first(fine["R"]),
+            "T_fine": fine["T"] if not single else _first(fine["T"]),
+            "s_fine": fine["s"] if not single else _first(fine["s"]),
+            "rmse": fine["rmse"] if not single else _first(fine["rmse"]),
+            "converged": fine["converged"] if not single else _first(fine["converged"]),
+            "Xt": fine["Xt"] if not single else _first(fine["Xt"]),
             "history": history,
         }

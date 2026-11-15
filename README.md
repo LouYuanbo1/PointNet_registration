@@ -7,6 +7,7 @@
 本项目以**点云配准本身**为训练目标（而非分类/分割），通过端到端训练学习「利于 LK 迭代配准」的全局特征，
 支持：
 - **PointNetLK（忠实复刻论文）** 与 **PointNetLKV2（向量化优化版）** 两种配准网络；
+- **可切换的特征主干**：经典 PointNet（`lk` / `yanx27` 风格）与分层 **PointNet++**（`pn2` 单尺度 SSG / `pn2_msg` 多尺度 MSG）；
 - **PointNetLK 粗配准 + PyTorch3D ICP 精配准** 的完整流水线；
 - 多种配准策略的批量评测与可视化对比（旋转/平移误差、RMSE、Hausdorff / Chamfer 距离等）。
 
@@ -17,9 +18,11 @@
 ```
 PointNet_registration/
 ├── model/                    # 网络定义（仅负责网络，装配由 utils.builders 完成）
-│   ├── pointnet.py           #   统一 PointNet 兼容层，自动适配 lk / yanx27 两种风格
-│   ├── pointnet_lk_style.py  #   PointNet_features（PointNetLK 论文原实现风格）
-│   ├── pointnet_yanx27_style.py  # PointNetEncoder（第三方 PointNet++ 精简版风格）
+│   ├── pointnet_adapter.py   #   PointNet 统一兼容层（自动适配 lk / yanx27 / pn2 / pn2_msg）
+│   ├── pointnet/             #   经典 PointNet 编码器子包
+│   │   ├── pointnet_lk_style.py      # PointNet_features（PointNetLK 论文原实现风格）
+│   │   └── pointnet_yanx27_style.py  # PointNetEncoder（yanx27 风格）
+│   ├── pointnet2/            #   分层 PointNet++ 编码器子包（PointNetPP，SSG / MSG 两用）
 │   ├── pointnetlk.py         #   PointNetLK（忠实复刻论文实现）
 │   ├── pointnetlk_v2.py      #   PointNetLK V2（向量化雅可比 + 逐样本收敛）
 │   └── __init__.py
@@ -29,25 +32,28 @@ PointNet_registration/
 │   ├── invmat.py
 │   └── sinc.py
 ├── registration/             # 配准编排（编排，不含算法复刻）
-│   ├── pipeline.py           #   PointNetLK 粗配准 + PyTorch3D ICP 精配准流水线
+│   ├── pipeline.py           #   PointNetLK/LKV2 粗配准 + PyTorch3D ICP 精配准流水线
 │   └── __init__.py
-├── utils/                    # 工具（数据 / 构建 / 变换）
+├── utils/                    # 工具（设备 / 命名 / 装配 / 指标 / 变换 / 数据）
+│   ├── device.py             #   设备选择（GPU 优先、回退 CPU）与计时同步
+│   ├── checkpoints.py        #   checkpoint 命名 / 查找 / 权重路径解析（纯标准库）
+│   ├── builders.py           #   网络装配（build_pointnet / build_lk + 预训练权重加载）
+│   ├── metrics.py            #   评测指标（旋转/平移误差、Chamfer、Hausdorff）
+│   ├── transforms.py         #   随机刚体真值生成、刚体变换施加
 │   ├── data.py               #   ModelNet40 点云数据加载与数据集封装
-│   ├── builders.py           #   配准网络构建工厂（加载预训练权重、选择设备）
-│   ├── transforms.py         #   随机刚体真值生成、点云变换等
 │   └── __init__.py
 ├── scripts/                  # 可执行脚本
 │   ├── check_env.py          #   环境检测（Python / CUDA / PyTorch / PyTorch3D）
 │   ├── train_pointnetlk.py   #   端到端配准训练
-│   ├── example_pipeline.py   #   端到端配准演示（PointNetLK + ICP 对比）
+│   ├── example_pipeline.py   #   端到端配准演示（粗配准 + ICP 对比）
 │   ├── benchmark_registration.py  # 批量评测（多种策略对比）
 │   ├── view_checkpoint.py    #   查看 / 对比 checkpoint 信息
 │   └── ...
 ├── data/                     # 数据集（仓库外维护，见 .gitignore）
 │   └── modelnet40_normal_resampled/
-├── checkpoints/              # 训练产物 .pt 权重（仓库外维护）
-│   ├── pointnetlk_v2.pt
-│   └── pointnetlk_v2_opt.pt
+├── checkpoints/              # 训练产物 .pt 权重（命名：pointnetlk<版本>_<PointNet类型>_<YYYYMMDD>[_opt].pt）
+│   ├── pointnetlkv2_lk_20261026.pt
+│   └── pointnetlkv2_lk_20261026_opt.pt
 ├── requirements.txt          # 跨平台运行时依赖
 ├── requirements-cu118-linux.txt  # 本机环境冻结备份（Linux + CUDA 11.8）
 ├── LICENSE
@@ -78,18 +84,23 @@ PointNet_registration/
 
 ### PointNet 特征网络兼容层
 
-`model/pointnet.py` 提供统一的 `PointNet` 包装器，使任意一种 PointNet 风格都能被 PointNetLK 直接使用（自动统一输入转置、元组取值与训练/推理切换）：
+`model/pointnet_adapter.py` 提供统一的 `PointNet` 包装器，使任意一种 PointNet / PointNet++ 风格都能被 PointNetLK 直接使用（自动统一输入转置、元组取值与训练/推理切换）：
 
-- `pointnet_lk_style.PointNet_features` —— 输入 `[B, N, 3]`，输出 `[B, K]`（PointNetLK 论文约定）；
-- `pointnet_yanx27_style.PointNetEncoder` —— 输入 `[B, D, N]`（通道在前），返回 `(feat, trans)`。
+- `pointnet.pointnet_lk_style.PointNet_features` —— 输入 `[B, N, 3]`，输出 `[B, K]`（PointNetLK 论文约定）；
+- `pointnet.pointnet_yanx27_style.PointNetEncoder` —— 输入 `[B, D, N]`（通道在前），返回 `(feat, trans)`；
+- `pointnet2.PointNetPP` —— 分层 PointNet++，输入 `[B, 3, N]` 输出 `[B, 1024]`，`msg=False/True` 分别对应 SSG（单尺度）与 MSG（多尺度）。
+
+对应的 `--style` 取值为 `lk` / `yanx27` / `pn2` / `pn2_msg`；`utils.builders.build_pointnet` 会按风格选择构造参数（`lk` 用 `dim_k`，PointNet++ 用 `num_points`），并在加载预训练权重时校验风格是否一致。
 
 ### 配准流水线
 
 `registration/pipeline.py` 将算法全部下沉到 `model` 与 `lie`，仅做「编排」：
 
-1. 用 `PointNetLK` 对 `src` 与 `tgt` 做粗配准，得到粗位姿；
+1. 用粗配准网络（`--version` 选择，默认 `v2`=PointNetLKV2，`lk`=PointNetLK）对 `src` 与 `tgt` 做粗配准，得到粗位姿；
 2. 把粗位姿作为初值，交给 **PyTorch3D 的 ICP**（`pytorch3d.ops.iterative_closest_point`）精化；
 3. 组合两次变换，返回最终刚体位姿。
+
+设备策略：自建网络默认用 GPU（`utils.device.get_default_device`，无 GPU 自动回退 CPU），`register()` 会把输入点云搬到网络所在设备；传入现成网络时跟随其参数设备。
 
 与「仅 ICP（单位阵初值）」相比，粗配准能把接近/超过 90° 或远离初值的目标先拉进收敛盆，从而显著提升局部方法 ICP 的鲁棒性。
 
@@ -147,7 +158,9 @@ mkdir -p data
 unzip modelnet40_normal_resampled.zip -d data/
 ```
 
-数据集加载逻辑封装在 `utils/data.py`（`locate_modelnet40` / `ModelNet40PointCloud`），会自动做去中心、尺度归一与降采样。
+数据集加载逻辑封装在 `utils/data.py`（`locate_modelnet40` / `ModelNet40PointCloud`），会自动做去中心、**单位球归一**（`max ||p|| = 1`，与 yanx27 / PointNet++ 原始预处理一致）与降采样。
+
+> **注意**：归一化已从早期的「`max|coord|` 立方体归一」改为「单位球归一」。在该改动之前训练的 checkpoint 与当前预处理不一致，建议重新训练后再评测。
 
 ---
 
@@ -160,23 +173,34 @@ unzip modelnet40_normal_resampled.zip -d data/
 ```bash
 cd PointNet_registration
 
-# 训练 lk 版本（30 轮）
-python scripts/train_pointnetlk.py --version lk    --epochs 30
+# 默认训练：v2（PointNetLKV2）+ lk 特征主干，30 轮
+python scripts/train_pointnetlk.py --epochs 30
 
-# 训练 v2 优化版，并断点续训
-python scripts/train_pointnetlk.py --version v2    --epochs 30 --resume
+# 训练论文复刻版 PointNetLK + lk 特征主干
+python scripts/train_pointnetlk.py --version lk --epochs 30
 
-# 用预训练特征权重初始化（微调时学习率会自动降为 1e-4）
-python scripts/train_pointnetlk.py --version lk --weights ./checkpoints/checkpoint_lk.pt
+# v2 + PointNet++（SSG）特征网络
+python scripts/train_pointnetlk.py --style pn2 --epochs 30
+
+# 4GB 显卡（如 RTX 2050）：提高批大小会 OOM，用梯度累积保持等效批大小 8
+python scripts/train_pointnetlk.py --style pn2 --batch 2 --accum_steps 4 --epochs 30
+
+# v2 + PointNet++（MSG）特征网络，并断点续训
+python scripts/train_pointnetlk.py --style pn2_msg --epochs 30 --resume
+
+# 用预训练特征权重初始化（微调时学习率会自动降为 1e-4；风格须与 --style 一致）
+python scripts/train_pointnetlk.py --version lk --weights ./checkpoints/pointnetlk_lk_20261026.pt
 ```
 
-常用参数（均可用 `--args` 覆盖）：
+常用参数（命令行参数，均有默认值）：
 
 | 参数 | 默认值 | 说明 |
 | ---- | ---- | ---- |
-| `--version` | `lk` | 模型版本：`lk` 或 `v2` |
+| `--version` | `v2` | 模型版本：`v2`=PointNetLKV2（默认）、`lk`=PointNetLK（论文复刻；也可写 `pointnetlk` / `pointnetlkv2`） |
+| `--style` | `lk` | PointNet 类型：`lk` / `yanx27` / `pn2`（PointNet++ SSG）/ `pn2_msg`（PointNet++ MSG） |
 | `--epochs` | `30` | 训练轮数 |
-| `--batch` | `8` | 批大小 |
+| `--batch` | `8` | 批大小；显存不足就调小 |
+| `--accum_steps` | `1` | 梯度累积步数：等效批大小 = `batch × accum_steps`，峰值显存仍按 `batch` 算（4GB 卡推荐 `--batch 2 --accum_steps 4`） |
 | `--num_points` | `1024` | 每个点云采样点数 |
 | `--lr` | `1e-3` | 学习率（指定 `--weights` 时自动降为 `1e-4`） |
 | `--maxiter` | `10` | LK 迭代上限 |
@@ -185,18 +209,21 @@ python scripts/train_pointnetlk.py --version lk --weights ./checkpoints/checkpoi
 | `--weights` | 无 | 预训练特征权重路径（可选） |
 | `--root` | `./data` | ModelNet40 数据目录 |
 | `--save` | `./checkpoints` | 权重保存目录 |
-| `--resume` | 关 | 从 `--save` 下的 `_opt.pt` 断点续训 |
+| `--resume` | 关 | 从 `--save` 下该 `version+style` 最新的 `_opt.pt` 断点续训 |
 | `--seed` | `42` | 随机种子 |
 
-**产物**：
+**产物**（命名遵循 `pointnetlk<版本>_<PointNet类型>_<日期>[_opt].pt`：版本前缀 `lk` → `pointnetlk`、`v2` → `pointnetlkv2`；`<日期>` 精确到天，如 `20261026`）：
 
-- `<save>/pointnetlk_<version>.pt`：特征权重（仅 `net_features` 单字段，用于评测）；
-- `<save>/pointnetlk_<version>_opt.pt`：完整快照（含优化器/调度器/轮次，仅用于 `--resume` 续训）。
+- `<save>/pointnetlk<version>_<style>_<YYYYMMDD>.pt`：特征权重（`net_features` 字段 + version/style/num_points 元信息，用于评测）；
+- `<save>/pointnetlk<version>_<style>_<YYYYMMDD>_opt.pt`：完整快照（含优化器/调度器/轮次，仅用于 `--resume` 续训）。
+
+例如 `--version v2 --style pn2` 会得到 `checkpoints/pointnetlkv2_pn2_20261026.pt` 与 `checkpoints/pointnetlkv2_pn2_20261026_opt.pt`。注意日期只精确到天，同一天重复训练同一 version/style 会覆盖已有文件。
 
 ### 2. 端到端配准演示
 
 ```bash
-python scripts/example_pipeline.py [--model lk|yanx27] [--weights path.pt]
+# --version 默认 v2（PointNetLKV2），--style 默认 lk
+python scripts/example_pipeline.py [--style lk|yanx27|pn2|pn2_msg] [--version lk|v2] [--weights path.pt]
 ```
 
 对配准场景，对比三种策略：
@@ -211,8 +238,11 @@ python scripts/example_pipeline.py [--model lk|yanx27] [--weights path.pt]
 # 未训练：未提供权重时仍可运行（PointNetLK 用随机初始化，仅体现流程图）
 python scripts/benchmark_registration.py --batch 8 --num-samples 64
 
-# 加载训练权重（训练后推荐）
-python scripts/benchmark_registration.py --weights checkpoints/pointnetlk_v2.pt --batch 8 --num-samples 64
+# 加载训练权重（训练后推荐；支持通配符，自动取最新匹配）
+python scripts/benchmark_registration.py --weights checkpoints/pointnetlkv2_lk_*.pt --batch 8 --num-samples 64
+
+# 用 PointNet++（SSG）特征网络评测
+python scripts/benchmark_registration.py --style pn2 --weights checkpoints/pointnetlkv2_pn2_*.pt --batch 8 --num-samples 64
 ```
 
 对同一批点云 `(B, N, 3)`，逐策略打印：耗时、旋转误差（度）、平移误差、最终最近邻 RMSE、是否收敛，以及配准后点云 vs 目标的 **Hausdorff 距离**与 **Chamfer 距离**。
@@ -221,8 +251,9 @@ python scripts/benchmark_registration.py --weights checkpoints/pointnetlk_v2.pt 
 
 | 参数 | 默认值 | 说明 |
 | ---- | ---- | ---- |
-| `--weights` | 无 | 训练好的 PointNetLK 特征权重 `.pt`（默认随机初始化） |
-| `--version` | `v2` | 模型版本：`lk` 或 `v2` |
+| `--weights` | 无 | 训练好的 PointNetLK 特征权重 `.pt`（默认按 version/style 自动取最新匹配） |
+| `--version` | `v2` | 模型版本：`lk` 或 `v2`（也可写 `pointnetlk` / `pointnetlkv2`） |
+| `--style` | `lk` | PointNet 类型：`lk` / `yanx27` / `pn2`（PointNet++ SSG）/ `pn2_msg`（PointNet++ MSG） |
 | `--root` | `./data` | 数据根目录 |
 | `--split` | `test` | 评测数据划分：`train` / `test` |
 | `--batch` | `8` | 批大小（控制显存占用） |
@@ -237,9 +268,9 @@ python scripts/benchmark_registration.py --weights checkpoints/pointnetlk_v2.pt 
 
 ```bash
 python scripts/view_checkpoint.py                           # 查看 checkpoints/ 下全部文件
-python scripts/view_checkpoint.py --version v2              # 只看 v2 的两个文件
+python scripts/view_checkpoint.py --version v2 --style pn2  # 只看 v2 + PointNet++ 的文件
 python scripts/view_checkpoint.py --detail                  # 并打印每个权重张量 shape
-python scripts/view_checkpoint.py --checkpoint checkpoints/pointnetlk_v2.pt
+python scripts/view_checkpoint.py --checkpoint checkpoints/pointnetlkv2_lk_20261026.pt
 ```
 
 ---

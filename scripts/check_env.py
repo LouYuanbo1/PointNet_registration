@@ -1,7 +1,50 @@
-"""环境检测脚本：测试 CUDA、PyTorch、PyTorch3D是否可用。
+"""环境自检脚本：确认本机能否跑通本项目的训练 / 评测 / 演示。
 
-用法:
-    python check_env.py
+一句话：不训练、不改环境，只打印 Python / CUDA / PyTorch / PyTorch3D 的
+可用性与最小运算自检结果，用来排查「脚本为什么跑不起来 / 跑得慢」。
+
+本脚本**没有任何命令行参数**，直接运行：
+    python scripts/check_env.py
+
+检查项与阅读方式
+----------------
+1) Python
+   版本与操作系统平台。后续脚本用到较新的类型标注语法，版本过旧可能直接报 SyntaxError。
+
+2) CUDA
+   - `CUDA 可用 : True`  → 后续脚本默认在 GPU 上建模型、搬数据（见 utils/device.py）。
+   - `CUDA 可用 : False` → 仍能跑，但全部计算回退 CPU，会明显变慢。
+   同时打印 CUDA 版本、GPU 数量、每张卡的显存与算力：
+   - 显存小 → 训练时调小 --batch / --num_points；
+   - 算力低 → PointNet++ 的 FPS、LK 的多次前向会更慢。
+   若显示不可用但机器有 GPU，请先查驱动，再确认安装的不是 CPU-only 版 torch
+   （下面 `CUDA 构建 : 否` 即 CPU 版）。
+
+3) PyTorch
+   版本、安装路径、是否 CUDA 构建、cuDNN 版本；并做两个最小自检：
+   - 1024×1024 矩阵乘（GPU 版会做 device 计算并 synchronize）；
+   - 自动求导（y = sum(x²) 的梯度是否正确）。
+   这两项失败通常意味着 torch 安装损坏或与 CUDA 驱动不匹配。
+
+4) PyTorch3D
+   ICP 精配准依赖。若导入失败：
+   - train_pointnetlk.py 不受影响（训练不需要 ICP）；
+   - benchmark_registration.py / example_pipeline.py 的「仅 ICP」「粗配准 + ICP」
+     两列会先尝试 CPU 回退，仍失败则报错。
+   同时用 rotation_6d_to_matrix 做一次正交性验证，确认扩展算子可调用。
+
+正常输出大致如下
+----------------
+    CUDA 可用      : True
+    GPU 数量       : 1
+    PyTorch 版本   : 2.7.1+cu118
+    PyTorch3D 版本 : 0.7.9
+
+注意事项
+--------
+- 本脚本只读检测：不安装依赖、不改任何配置、不写文件。
+- GPU 自检会用少量显存（约 1024×1024 矩阵），不会影响后续训练。
+- 依赖缺失请按 README 安装；pytorch3d 必须与 torch/CUDA 版本匹配。
 """
 
 import platform

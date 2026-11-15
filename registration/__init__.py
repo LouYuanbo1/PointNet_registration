@@ -1,7 +1,8 @@
 """点云配准包：PointNetLK 粗配准 + PyTorch3D ICP 精细配准。
 
 所有算法/计算已下沉到 :mod:`model`；本包只负责编排，并复用
-:mod:`model.pointnet` 兼容层统一 lk/yanx27 两种 PointNet 风格。
+:mod:`model.pointnet_adapter` 兼容层统一 lk / yanx27 / pn2 / pn2_msg
+四种特征网络风格（后两者为 PointNet++）。
 
 建议直接使用子模块导入：
     from registration.pipeline import (

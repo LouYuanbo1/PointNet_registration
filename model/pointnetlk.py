@@ -199,7 +199,18 @@ class PointNetLK(torch.nn.Module):
         batch_size = p0.size(0)
 
         g = g0
-        self.g_series = torch.zeros(maxiter + 1, *g0.size(), dtype=g0.dtype)  # 记录每步位姿
+        # ==================================================================
+        # [2026-11 设备修正] 原实现（保留备查，未删除）：
+        #     self.g_series = torch.zeros(maxiter + 1, *g0.size(), dtype=g0.dtype)
+        #
+        # 问题：未指定 device，g_series 恒建在 CPU。此后每次迭代的
+        #   self.g_series[itr + 1] = g.clone() 都会触发一次 GPU->CPU 拷贝（隐式同步），
+        #   迭代收尾的补平赋值同理；对外暴露的 history 也始终留在 CPU。
+        #
+        # 修正：与 g0 同设备。数值完全不变，只是去掉多余的跨设备拷贝与同步。
+        # ==================================================================
+        self.g_series = torch.zeros(
+            maxiter + 1, *g0.size(), dtype=g0.dtype, device=g0.device)  # 记录每步位姿
         self.g_series[0] = g0.clone()
 
         if training:

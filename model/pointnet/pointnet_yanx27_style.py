@@ -52,8 +52,22 @@ class STN3d(nn.Module):
             # torch.from_numpy(np.array([1, 0, 0, 0, 1, 0, 0, 0, 1]).astype(np.float32))
             torch.from_numpy(np.eye(3).flatten().astype(np.float32))
         ).view(1, 9).repeat(batchsize, 1)
-        if x.is_cuda:
-            iden = iden.cuda()
+        # ==================================================================
+        # [2026-11 设备兼容修正] 原实现（保留备查，未删除）：
+        #     if x.is_cuda:
+        #         iden = iden.cuda()
+        #
+        # 问题：
+        #   1) `.cuda()` 等价于 `.to("cuda")`，即搬到「当前默认 GPU」（通常是 cuda:0）。
+        #      若 x 位于 cuda:1 等非默认 GPU，iden 与 x 设备不一致，下面 x + iden
+        #      会抛 RuntimeError: Expected all tensors to be on the same device。
+        #   2) iden 固定为 float32；x 为其他浮点类型时会被隐式提升，存在隐式 cast。
+        #
+        # 修正：显式对齐 x 的 device 与 dtype。CPU / cuda:0 / cuda:N 均成立；
+        #   单位矩阵的数值不变，因此前向与反向结果与修正前完全一致，
+        #   仅设备放置更正确（不再依赖「当前默认 GPU」这一全局状态）。
+        # ==================================================================
+        iden = iden.to(device=x.device, dtype=x.dtype)
         x = x + iden
         x = x.view(-1, 3, 3)
         return x
