@@ -43,8 +43,17 @@ class PointNetPP(nn.Module):
         self.num_points = num_points
         self._small_n_warned = False
 
-        # 自适应最远点采样规模：保证 npoint <= 实际输入点数
-        n1 = min(512, num_points)
+        # 自适应最远点采样规模：保证 npoint <= 实际输入点数。
+        # [2026-11 修改] 原实现（保留备查）：
+        #     n1 = min(512, num_points)
+        # 问题：输入 512 点时 npoint 仍是 512（等于全部点都采），于是把
+        #   --num_points 从 1024 降到 512 完全不减少 FPS 的迭代次数（FPS 是
+        #   512 次串行迭代，launch-latency 受限），调参时表现为"降点数不提速"。
+        # 改为按输入点数的一半采样（上限仍是 512），让 num_points 真正线性
+        # 影响 FPS 规模：
+        #     1024 -> 512（与官方 SSG 设置、修改前行为完全一致）
+        #      512 -> 256    256 -> 128    128 -> 64
+        n1 = min(512, max(1, num_points // 2))
         n2 = min(128, n1)
 
         if msg:
@@ -63,12 +72,23 @@ class PointNetPP(nn.Module):
         else:
             # SSG：in_channel 为「含坐标的总通道数」（无法线时 3）。
             in_channel = 6 if normal_channel else 3
+            # [2026-11 修复] 原有潜在缺陷：SSG 分支把 nsample 写死为 32/64，
+            #   没有做「点数 < nsample」的下夹取（本文件顶部 docstring 声称做了，
+            #   实际只对 MSG 分支做了）。当某层实际点数少于 nsample 时，
+            #   query_ball_point 里 sort 后的张量长度不足 nsample，
+            #   而 group_first 仍按 nsample 展开，触发：
+            #     IndexError: The shape of the mask [B, S, K] at index 2 does not
+            #     match the shape of the indexed tensor [B, S, nsample] at index 2
+            #   过去 num_points>=128 时 n1/n2 都 >=64，恰好躲过；N<64 以及
+            #   当前的 npoint=num_points//2 方案都会踩到。这里按「该层可用点数」
+            #   夹取：sa1 作用在 N 点上，sa2 作用在 n1 点上。
+            #   num_points=1024 时仍为 32/64，与官方 SSG 完全一致。
             self.sa1 = PointNetSetAbstraction(
-                npoint=n1, radius=0.2, nsample=32, in_channel=in_channel,
-                mlp=[64, 64, 128], group_all=False)
+                npoint=n1, radius=0.2, nsample=min(32, num_points),
+                in_channel=in_channel, mlp=[64, 64, 128], group_all=False)
             self.sa2 = PointNetSetAbstraction(
-                npoint=n2, radius=0.4, nsample=64, in_channel=128 + 3,
-                mlp=[128, 128, 256], group_all=False)
+                npoint=n2, radius=0.4, nsample=min(64, n1),
+                in_channel=128 + 3, mlp=[128, 128, 256], group_all=False)
             sa3_in = 256 + 3
 
         self.sa3 = PointNetSetAbstraction(

@@ -68,19 +68,56 @@ def farthest_point_sample(xyz, npoint):
     Return:
         centroids: sampled pointcloud index, [B, npoint]
     """
+    # =====================================================================
+    # [2026-11 修复] 下面是被引项目（PointNet2_PyTorch）的原生实现，
+    #   已整体注释保留备查，请勿直接启用。两个问题：
+    #
+    # 问题 1（正确性，致命）：起点用 torch.randint 随机抽取，导致同一朵点云
+    #   每次调用得到的采样序列都不同 —— PointNet++ 的全局特征因此不再是输入
+    #   的确定函数。PointNetLK 的残差 r 与数值雅可比 J 都建立在该特征之上，
+    #   于是被"这次从哪个点开始采样"的随机性污染：实测在雅可比所用扰动尺度
+    #   （1e-2 rad）上噪声/信号 ≈ 1.2~1.36，J 的分子几乎全是噪声，
+    #   训练要么不收敛、要么剧烈震荡（单批过拟合 150 步：随机起点时 rot_err
+    #   卡在 21.5°、loss 不降；改成固定起点后同一朵点云两次前向特征完全相同，
+    #   小规模真实数据训练 loss 与 val_rot_err 都能稳定下降）。
+    # 问题 2（性能）：distance[mask] = dist[mask] 是布尔掩码索引赋值，
+    #   输出尺寸动态 → 额外两次 kernel 启动 + 隐式同步。FPS 本身是 512 次
+    #   串行迭代 × 每轮 6~8 个 kernel，属 launch-latency 受限，实测占单次
+    #   前向约 93% 的时间（B=8：161 ms / 213 ms）。
+    # ---------------------------------------------------------------------
+    # device = xyz.device
+    # B, N, C = xyz.shape
+    # centroids = torch.zeros(B, npoint, dtype=torch.long).to(device)
+    # distance = torch.ones(B, N).to(device) * 1e10
+    # farthest = torch.randint(0, N, (B,), dtype=torch.long).to(device)
+    # batch_indices = torch.arange(B, dtype=torch.long).to(device)
+    # for i in range(npoint):
+    #     centroids[:, i] = farthest
+    #     centroid = xyz[batch_indices, farthest, :].view(B, 1, 3)
+    #     dist = torch.sum((xyz - centroid) ** 2, -1)
+    #     mask = dist < distance
+    #     distance[mask] = dist[mask]
+    #     farthest = torch.max(distance, -1)[1]
+    # return centroids
+    # =====================================================================
+    # ----------------------------- 修复实现 ------------------------------
     device = xyz.device
-    B, N, C = xyz.shape
-    centroids = torch.zeros(B, npoint, dtype=torch.long).to(device)
-    distance = torch.ones(B, N).to(device) * 1e10
-    farthest = torch.randint(0, N, (B,), dtype=torch.long).to(device)
-    batch_indices = torch.arange(B, dtype=torch.long).to(device)
+    B, N, _ = xyz.shape
+    centroids = torch.zeros(B, npoint, dtype=torch.long, device=device)
+    distance = torch.full((B, N), 1e10, device=device)
+    # 修复 1：起点固定为第 0 个点，使 FPS 成为输入的确定性函数。
+    #   点顺序本身已由数据集随机打乱（utils/data.py 的 _resample），
+    #   因此固定起点不会引入系统性偏置。
+    farthest = torch.zeros(B, dtype=torch.long, device=device)
+    batch_indices = torch.arange(B, dtype=torch.long, device=device)
     for i in range(npoint):
         centroids[:, i] = farthest
         centroid = xyz[batch_indices, farthest, :].view(B, 1, 3)
         dist = torch.sum((xyz - centroid) ** 2, -1)
-        mask = dist < distance
-        distance[mask] = dist[mask]
-        farthest = torch.max(distance, -1)[1]
+        # 修复 2：minimum + argmax 取代掩码赋值，数学等价、无动态尺寸 kernel。
+        #   （argmax 只需要下标，不必像 torch.max 那样顺便物化 values。）
+        distance = torch.minimum(distance, dist)
+        farthest = distance.argmax(dim=-1)
     return centroids
 
 

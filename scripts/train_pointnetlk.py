@@ -54,14 +54,21 @@
                                 --batch 计算（显存不够时的首选方案）。
                                 注意 BatchNorm 统计仍按微批（--batch）计算，
                                 不等价于「真的用大 batch」。
-  --num_workers INT  默认 CPU 核数  DataLoader 进程数；Windows/小内存建议 0~4。
+  --num_workers INT  默认 min(4, CPU 核数)   DataLoader 进程数；Windows/小内存建议 0~4。
   --seed INT         默认 42    随机种子（数据打乱、增广、igt 采样等）。
 
 优化相关
   --lr FLOAT         默认 1e-3  Adam 学习率。只要传了 --weights 就会自动降为 1e-4
                                 （当作微调；即使该文件不存在也会降）。
   --maxiter INT      默认 10    LK 迭代上限；前向开销 ≈ (maxiter+1) 次特征提取。
+  --log_every INT    默认 500   每训练多少个 step 打印一次进度日志（0 = 只在 epoch 末打印）。
+                                一个 epoch 的步数 = 训练样本数 / --batch（drop_last=True）。
+                                注意 pn2 单步在 T4 上约 1~3 s，500 步 ≈ 10~25 分钟。
   --learn_delta      开关       是否把 LK 的差分步长 dt 作为可学习参数（默认关）。
+                                [2026-11 说明] 当前不可用：dt 没有被交给优化器
+                                （只优化 model.ptnet.parameters()），且
+                                lie/se3.py 的 ExpMap.backward 对 3 维输入会报
+                                形状错误（正确实现已在该处注释给出）。
   --twist_mag FLOAT  默认 1.0   真值扰动幅度（弧度）：0.3 简单、1.0 论文默认、≥1.5 很难。
 
 数据、权重与产物
@@ -143,6 +150,7 @@ import argparse
 import os
 import random
 import sys
+import time
 
 import torch
 from torch.utils.data import DataLoader
@@ -204,12 +212,16 @@ def main():
                    help="梯度累积步数：等效批大小 = batch × accum_steps，"
                         "但峰值显存按 batch 计算（显存不足时用）")
     p.add_argument("--num_points", type=int, default=1024)
-    p.add_argument("--num_workers", type=int, default=os.cpu_count())
+    p.add_argument("--num_workers", type=int, default=min(4, os.cpu_count() or 1))
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--maxiter", type=int, default=10, help="LK 迭代上限")
+    p.add_argument("--log_every", type=int, default=500,
+                   help="每多少个训练 step 打印一次进度日志（0 = 只在 epoch 末打印）")
     p.add_argument("--twist_mag", type=float, default=1.0,
                    help="官方式 SE(3) twist 幅度(弧度，默认1.0，对齐原论文)")
-    p.add_argument("--learn_delta", action="store_true", help="将差分步长作为可学习参数")
+    p.add_argument("--learn_delta", action="store_true",
+                   help="将差分步长作为可学习参数（[2026-11 说明] 当前不可用：dt 不在"
+                        "优化器里，且 lie/se3.py 的 ExpMap.backward 对 3 维输入会报形状错误）")
     p.add_argument("--weights", default=None, help="预训练特征权重(可选，风格需与 --style 一致)")
     p.add_argument("--root", type=str, default="./data")
     p.add_argument("--save", type=str, default="./checkpoints")
@@ -294,6 +306,19 @@ def main():
         # 梯度累积：每 accum 个微批才更新一次参数（等效批大小 = batch × accum，
         # 但峰值显存只按一个微批算）。accum=1 时与原逻辑完全一致。
         optimizer.zero_grad(set_to_none=True)
+
+        # ==================================================================
+        # [2026-11 新增] 步级进度日志
+        # 原实现整轮训练没有任何输出，只在 epoch 末 + 全量验证后才打印一行；
+        # 而 pn2 一个 epoch 是上千步、单步 1~3 s（T4），第一条日志要等
+        # 40 分钟以上，现场看起来和"卡死"无法区分。这里按 --log_every 步
+        # 输出窗口平均 loss、单步耗时与剩余时间估计（--log_every 0 关闭）。
+        # ==================================================================
+        log_every = max(0, args.log_every)
+        total_steps = len(train_loader)
+        win_loss = 0.0
+        win_count = 0
+        win_t0 = time.perf_counter()
         for step, p0 in enumerate(train_loader, start=1):
             p0 = p0.to(device)
             B = p0.size(0)
@@ -330,12 +355,31 @@ def main():
             running += loss.item() * B
             count += B
 
+            # [2026-11 新增] 每 --log_every 步打印一次窗口平均 loss 与速度
+            win_loss += loss.item() * B
+            win_count += B
+            if log_every and step % log_every == 0:
+                now = time.perf_counter()
+                s_per_step = (now - win_t0) / log_every
+                eta_min = s_per_step * (total_steps - step) / 60.0
+                print(f"[{args.version}/{args.style}] epoch {epoch:03d}/{args.epochs} "
+                      f"step {step}/{total_steps} ({100.0 * step / total_steps:5.1f}%) "
+                      f"loss={win_loss / max(win_count, 1):.4f}  "
+                      f"{s_per_step:.2f} s/step  剩余约 {eta_min:.1f} min", flush=True)
+                win_loss = 0.0
+                win_count = 0
+                win_t0 = time.perf_counter()
+
         # 最后一个不足 accum 的窗口也要更新一次（否则末尾几个微批白算）
         if len(train_loader) % accum != 0:
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
         scheduler.step()
 
+        # [2026-11 新增] 验证阶段原本也是全静默（全量 2468 个样本 × 完整 LK），
+        # 这里至少把"开始验证"打出来，避免误判为卡死。
+        print(f"[{args.version}/{args.style}] epoch {epoch:03d} 训练完成，开始验证"
+              f"（{len(val_ds)} 个样本）…", flush=True)
         rot, trans = evaluate(model, val_loader, device, args.maxiter, mag=args.twist_mag)
         print(f"[{args.version}/{args.style}] epoch {epoch:03d}/{args.epochs} "
               f"loss={running / max(count, 1):.4f} "

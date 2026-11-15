@@ -122,6 +122,29 @@ class ExpMap(torch.autograd.Function):
         dd = go * dg
         grad_input = dd.sum(-1).sum(-1)
 
+        # =================================================================
+        # [2026-11 说明] 原实现（保留，勿直接用于 3 维以上输入）：
+        #     return grad_input
+        #
+        # 问题：forward 允许任意前导维（se3_exponential_map 内部先
+        #   x.view(-1, 6) 展平，末尾再 view(*(x.size()[0:-1]), 4, 4) 还原），
+        #   但 backward 恒返回二维 [B*..., 6]。输入 x 为 [B, 6] 时二者形状
+        #   恰好一致，所以默认路径（iclk 里 update() 的 self.exp(dx)）正常。
+        #   当 x 为 [B, 6, 6]（approx_Jic 里 6 个扰动拼成的 neg_diag）且需要
+        #   梯度时，autograd 会报：
+        #     RuntimeError: Function ExpMapBackward returned an invalid gradient
+        #     at index 0 - got [B*6, 6] but expected shape compatible with
+        #     [B, 6, 6]
+        #   唯一触发条件是 --learn_delta=True（否则 neg_diag 不 require_grad，
+        #   该算子根本不建图），默认关闭时踩不到。
+        #
+        # 正确实现（已验证：加上后 --learn_delta 不再崩；当前有意保持注释，
+        #   因为 --learn_delta 本身仍不可用 —— train_pointnetlk.py 只把
+        #   model.ptnet.parameters() 交给优化器，dt 永远不会被更新；且
+        #   J = df/dt 有 1/dt² 放大，学习病态。要启用请连同这两点一起改）：
+        #     return grad_input.view_as(x)
+        #   对 2 维输入 view_as 是 no-op，数值与原实现完全一致。
+        # =================================================================
         return grad_input
 
 Exp = ExpMap.apply

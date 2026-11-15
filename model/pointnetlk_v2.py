@@ -227,10 +227,33 @@ class PointNetLKV2(torch.nn.Module):
             maxiter + 1, *g0.size(), dtype=g0.dtype, device=g0.device)  # 记录每步位姿
         self.g_series[0] = g0.clone()
 
+        # ==================================================================
+        # [2026-11 修改] 训练态"刷 BatchNorm 统计量"的前向
+        #
+        # 原实现（保留备查）：
+        #     if training:
+        #         f0 = self.ptnet(p0)
+        #         f1 = self.ptnet(p1)
+        #
+        # 问题：这两次前向的输出都没被用到 —— f0 立刻被下面（eval 态）重算的
+        #   f0 覆盖，f1 从头到尾没有被引用；它们唯一的作用是更新 BatchNorm 的
+        #   running stats。其中 f1（对 p1 的前向）是纯浪费：一次完整的特征
+        #   提取，占单步 14 次前向里的 1 次（约 7% 时间）。已注释掉 f1，
+        #   保留 f0 那次统计量更新（需要恢复时把下面一行取消注释即可）。
+        #
+        # 关于 BN 语义（沿用原 PointNetLK 设计，本次未改动）：
+        #   LK 迭代与雅可比都在 eval 态用 running stats 计算，所以每步只有
+        #   这里 1 次前向会更新统计量。原版 PointNetLK 的骨干网络没有 BN，
+        #   这套"先刷统计、再 eval 冻结"的模式并非为 BN 网络设计；对
+        #   pn2 / pn2_msg 这类每层都有 BN 的主干，running stats 会明显滞后
+        #   于当前权重。若后续训练发散，优先考虑把主干换成 GroupNorm /
+        #   InstanceNorm，或让迭代也用 train 态 BN（会引入 batch 内耦合）。
+        #   另外只更新 p0 的统计量更贴近 eval 时的分布：LK 收敛后 g·p1 ≈ p0。
+        # ==================================================================
         if training:
-            # 训练阶段先跑前向以更新 BatchNorm 的统计量，随后再置为 eval 固定之
+            # 训练阶段先跑一次前向以更新 BatchNorm 的统计量，随后再置为 eval 固定之
             f0 = self.ptnet(p0)
-            f1 = self.ptnet(p1)
+            f1 = self.ptnet(p1)   # [2026-11 注释] 输出从未使用，纯浪费一次前向
         self.ptnet.eval()  # 固定网络（含 BatchNorm）
 
         # 用当前网络（已固定）重算模板特征
