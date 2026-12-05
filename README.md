@@ -17,45 +17,48 @@
 
 ```
 PointNet_registration/
-├── model/                    # 网络定义（仅负责网络，装配由 utils.builders 完成）
-│   ├── pointnet_adapter.py   #   PointNet 统一兼容层（自动适配 lk / yanx27 / pn2 / pn2_msg）
-│   ├── pointnet/             #   经典 PointNet 编码器子包
-│   │   ├── pointnet_lk_style.py      # PointNet_features（PointNetLK 论文原实现风格）
-│   │   └── pointnet_yanx27_style.py  # PointNetEncoder（yanx27 风格）
-│   ├── pointnet2/            #   分层 PointNet++ 编码器子包（PointNetPP，SSG / MSG 两用）
-│   ├── pointnetlk.py         #   PointNetLK（忠实复刻论文实现）
-│   ├── pointnetlk_v2.py      #   PointNetLK V2（向量化雅可比 + 逐样本收敛）
-│   └── __init__.py
-├── lie/                      # 李群 / 李代数算子（SE(3) / SO(3)）
-│   ├── se3.py                #   SE(3) 指数映射 / 李代数（twist）
-│   ├── so3.py                #   SO(3) 罗德里格斯旋转等
-│   ├── invmat.py
-│   └── sinc.py
-├── registration/             # 配准编排（编排，不含算法复刻）
-│   ├── pipeline.py           #   PointNetLK/LKV2 粗配准 + pypose ICP 精配准流水线
-│   └── __init__.py
-├── utils/                    # 工具（设备 / 命名 / 装配 / 指标 / 变换 / 数据）
-│   ├── device.py             #   设备选择（GPU 优先、回退 CPU）与计时同步
-│   ├── checkpoints.py        #   checkpoint 命名 / 查找 / 权重路径解析（纯标准库）
-│   ├── builders.py           #   网络装配（build_pointnet / build_lk + 预训练权重加载）
-│   ├── metrics.py            #   评测指标（旋转/平移误差、Chamfer、Hausdorff）
-│   ├── transforms.py         #   随机刚体真值生成、刚体变换施加
-│   ├── data.py               #   ModelNet40 点云数据加载与数据集封装
-│   └── __init__.py
-├── scripts/                  # 可执行脚本
-│   ├── check_env.py          #   环境检测（Python / CUDA / PyTorch / pypose）
-│   ├── train_pointnetlk.py   #   端到端配准训练
-│   ├── example_pipeline.py   #   端到端配准演示（粗配准 + ICP 对比）
-│   ├── benchmark_registration.py  # 批量评测（多种策略对比）
-│   ├── view_checkpoint.py    #   查看 / 对比 checkpoint 信息
-│   └── ...
-├── data/                     # 数据集（仓库外维护，见 .gitignore）
+├── src/                                     # 源码根目录（uv src-layout 管理）
+│   └── pointnet_registration/               #   项目包
+│       ├── model/                           #   网络定义（仅负责网络，装配由 utils.builders 完成）
+│       │   ├── pointnet_adapter.py          #     PointNet 统一兼容层（自动适配 lk / yanx27 / pn2 / pn2_msg）
+│       │   ├── pointnet/                    #     经典 PointNet 编码器子包
+│       │   │   ├── pointnet_lk_style.py     #       PointNet_features（PointNetLK 论文原实现风格）
+│       │   │   └── pointnet_yanx27_style.py #       PointNetEncoder（yanx27 风格）
+│       │   ├── pointnet2/                   #     分层 PointNet++ 编码器子包（PointNetPP，SSG / MSG 两用）
+│       │   ├── pointnetlk.py                #     PointNetLK（忠实复刻论文实现）
+│       │   ├── pointnetlk_v2.py             #     PointNetLK V2（向量化雅可比 + 逐样本收敛）
+│       │   └── __init__.py
+│       ├── lie/                             #   李群 / 李代数算子（SE(3) / SO(3)）
+│       │   ├── se3.py                       #     SE(3) 指数映射 / 李代数（twist）
+│       │   ├── so3.py                       #     SO(3) 罗德里格斯旋转等
+│       │   ├── invmat.py
+│       │   └── sinc.py
+│       ├── registration/                    #   配准编排（编排，不含算法复刻）
+│       │   ├── pipeline.py                  #     PointNetLK/LKV2 粗配准 + pypose ICP 精配准流水线
+│       │   └── __init__.py
+│       ├── utils/                           #   工具（设备 / 命名 / 装配 / 指标 / 变换 / 数据）
+│       │   ├── device.py                    #     设备选择（GPU 优先、回退 CPU）与计时同步
+│       │   ├── checkpoints.py               #     checkpoint 命名 / 查找 / 权重路径解析（纯标准库）
+│       │   ├── builders.py                  #     网络装配（build_pointnet / build_lk + 预训练权重加载）
+│       │   ├── metrics.py                   #     评测指标（旋转/平移误差、Chamfer、Hausdorff）
+│       │   ├── transforms.py                #     随机刚体真值生成、刚体变换施加
+│       │   ├── data.py                      #     ModelNet40 点云数据加载与数据集封装
+│       │   └── __init__.py
+│       ├── scripts/                         #   可执行脚本（用 uv run python -m pointnet_registration.scripts.xxx 运行）
+│       │   ├── check_env.py                 #     环境检测（Python / CUDA / PyTorch / pypose）
+│       │   ├── train_pointnetlk.py          #     端到端配准训练
+│       │   ├── example_pipeline.py          #     端到端配准演示（粗配准 + ICP 对比）
+│       │   ├── benchmark_registration.py    #     批量评测（多种策略对比）
+│       │   └── view_checkpoint.py           #     查看 / 对比 checkpoint 信息
+│       └── __init__.py
+├── pyproject.toml          # 项目元数据 + 依赖声明（uv 的构建与依赖入口）
+├── uv.lock                 # 依赖锁文件（uv sync 据此精确还原环境）
+├── .python-version         # 项目指定的 Python 版本（3.12）
+├── data/                   # 数据集（仓库外维护，见 .gitignore）
 │   └── modelnet40_normal_resampled/
-├── checkpoints/              # 训练产物 .pt 权重（命名：pointnetlk<版本>_<PointNet类型>_<YYYYMMDD>[_opt].pt）
+├── checkpoints/            # 训练产物 .pt 权重（命名：pointnetlk<版本>_<PointNet类型>_<YYYYMMDD>[_opt].pt）
 │   ├── pointnetlkv2_lk_20261026.pt
 │   └── pointnetlkv2_lk_20261026_opt.pt
-├── requirements.txt          # 跨平台运行时依赖
-├── requirements-cu118-linux.txt  # 本机环境冻结备份（Linux + CUDA 11.8）
 ├── LICENSE
 └── README.md
 ```
@@ -108,28 +111,46 @@ PointNet_registration/
 
 ## 安装与环境
 
-### 依赖
+本项目使用 [uv](https://docs.astral.sh/uv/) 管理 Python 版本与依赖：依赖声明在 `pyproject.toml`，精确版本锁定在 `uv.lock`，Python 版本由 `.python-version` 指定（3.12），虚拟环境位于项目内 `.venv/`。
+
+### 一次性同步环境
+
+```bash
+# 项目根目录下执行：自动创建 .venv 并按 uv.lock 精确安装全部依赖（含项目本身，src-layout 可编辑安装）
+uv sync
+```
+
+> **提示**：`pyproject.toml` 里 torch / torchvision / torchaudio 已通过 `[[tool.uv.index]]` 指定从 PyTorch 官方 `cu126` 索引下载，`uv sync` 会自动装好 CUDA 12.6 版 PyTorch，无需手动指定。
+
+### 增删依赖（会同步更新 uv.lock 与 .venv）
+
+```bash
+uv add pypose            # 新增依赖
+uv remove numpy          # 移除依赖
+uv sync                  # 重新锁定时钟并同步虚拟环境
+```
+
+### 运行脚本
+
+```bash
+# uv run 自动使用 .venv 里的解释器（等效旧版 python scripts/xxx.py）
+uv run python -m pointnet_registration.scripts.check_env
+```
+
+依赖一览（最终版本以 `uv.lock` 为准）：
 
 | 包 | 说明 |
 | ---- | ---- |
 | `numpy` | 基础数值计算 |
-| `torch` | 深度学习框架 |
+| `torch` | 深度学习框架（含 torchvision / torchaudio，cu126 索引） |
 | `pypose` | batch ICP 精配准（纯 torch 实现，批维并行） |
 
-```bash
-# 跨平台运行时依赖
-pip install -r requirements.txt
-
-# 或在本机（Linux + CUDA 11.8）还原完整环境
-pip install -r requirements-cu118-linux.txt
-```
-
-> **注意**：`pypose` 为纯 torch 实现，无需与 CUDA 版本强绑定；安装后建议运行 `python scripts/check_env.py` 做一次最小自检。
+> **注意**：`pypose` 为纯 torch 实现，无需与 CUDA 版本强绑定；安装后可运行 `uv run python -m pointnet_registration.scripts.check_env` 做一次最小自检。
 
 ### 检查环境
 
 ```bash
-python scripts/check_env.py
+uv run python -m pointnet_registration.scripts.check_env
 ```
 
 该脚本会打印 Python、CUDA、PyTorch、pypose 是否可用及设备信息，并用一个最小 batch ICP 自检确认求解可用；支持 GPU 时自动用 GPU，无 GPU 自动回退 CPU。
@@ -174,22 +195,22 @@ unzip modelnet40_normal_resampled.zip -d data/
 cd PointNet_registration
 
 # 默认训练：v2（PointNetLKV2）+ lk 特征主干，30 轮
-python scripts/train_pointnetlk.py --epochs 30
+uv run python -m pointnet_registration.scripts.train_pointnetlk --epochs 30
 
 # 训练论文复刻版 PointNetLK + lk 特征主干
-python scripts/train_pointnetlk.py --version lk --epochs 30
+uv run python -m pointnet_registration.scripts.train_pointnetlk --version lk --epochs 30
 
 # v2 + PointNet++（SSG）特征网络
-python scripts/train_pointnetlk.py --style pn2 --epochs 30
+uv run python -m pointnet_registration.scripts.train_pointnetlk --style pn2 --epochs 30
 
 # 4GB 显卡（如 RTX 2050）：提高批大小会 OOM，用梯度累积保持等效批大小 8
-python scripts/train_pointnetlk.py --style pn2 --batch 2 --accum_steps 4 --epochs 30
+uv run python -m pointnet_registration.scripts.train_pointnetlk --style pn2 --batch 2 --accum_steps 4 --epochs 30
 
 # v2 + PointNet++（MSG）特征网络，并断点续训
-python scripts/train_pointnetlk.py --style pn2_msg --epochs 30 --resume
+uv run python -m pointnet_registration.scripts.train_pointnetlk --style pn2_msg --epochs 30 --resume
 
 # 用预训练特征权重初始化（微调时学习率会自动降为 1e-4；风格须与 --style 一致）
-python scripts/train_pointnetlk.py --version lk --weights ./checkpoints/pointnetlk_lk_20261026.pt
+uv run python -m pointnet_registration.scripts.train_pointnetlk --version lk --weights ./checkpoints/pointnetlk_lk_20261026.pt
 ```
 
 常用参数（命令行参数，均有默认值）：
@@ -223,7 +244,7 @@ python scripts/train_pointnetlk.py --version lk --weights ./checkpoints/pointnet
 
 ```bash
 # --version 默认 v2（PointNetLKV2），--style 默认 lk
-python scripts/example_pipeline.py [--style lk|yanx27|pn2|pn2_msg] [--version lk|v2] [--weights path.pt]
+uv run python -m pointnet_registration.scripts.example_pipeline [--style lk|yanx27|pn2|pn2_msg] [--version lk|v2] [--weights path.pt]
 ```
 
 对配准场景，对比三种策略：
@@ -236,13 +257,13 @@ python scripts/example_pipeline.py [--style lk|yanx27|pn2|pn2_msg] [--version lk
 
 ```bash
 # 未训练：未提供权重时仍可运行（PointNetLK 用随机初始化，仅体现流程图）
-python scripts/benchmark_registration.py --batch 8 --num-samples 64
+uv run python -m pointnet_registration.scripts.benchmark_registration --batch 8 --num-samples 64
 
 # 加载训练权重（训练后推荐；支持通配符，自动取最新匹配）
-python scripts/benchmark_registration.py --weights checkpoints/pointnetlkv2_lk_*.pt --batch 8 --num-samples 64
+uv run python -m pointnet_registration.scripts.benchmark_registration --weights checkpoints/pointnetlkv2_lk_*.pt --batch 8 --num-samples 64
 
 # 用 PointNet++（SSG）特征网络评测
-python scripts/benchmark_registration.py --style pn2 --weights checkpoints/pointnetlkv2_pn2_*.pt --batch 8 --num-samples 64
+uv run python -m pointnet_registration.scripts.benchmark_registration --style pn2 --weights checkpoints/pointnetlkv2_pn2_*.pt --batch 8 --num-samples 64
 ```
 
 对同一批点云 `(B, N, 3)`，逐策略打印：耗时、旋转误差（度）、平移误差、最终最近邻 RMSE、是否收敛，以及配准后点云 vs 目标的 **Hausdorff 距离**与 **Chamfer 距离**。
@@ -267,10 +288,10 @@ python scripts/benchmark_registration.py --style pn2 --weights checkpoints/point
 ### 4. 查看 checkpoint
 
 ```bash
-python scripts/view_checkpoint.py                           # 查看 checkpoints/ 下全部文件
-python scripts/view_checkpoint.py --version v2 --style pn2  # 只看 v2 + PointNet++ 的文件
-python scripts/view_checkpoint.py --detail                  # 并打印每个权重张量 shape
-python scripts/view_checkpoint.py --checkpoint checkpoints/pointnetlkv2_lk_20261026.pt
+uv run python -m pointnet_registration.scripts.view_checkpoint                           # 查看 checkpoints/ 下全部文件
+uv run python -m pointnet_registration.scripts.view_checkpoint --version v2 --style pn2  # 只看 v2 + PointNet++ 的文件
+uv run python -m pointnet_registration.scripts.view_checkpoint --detail                  # 并打印每个权重张量 shape
+uv run python -m pointnet_registration.scripts.view_checkpoint --checkpoint checkpoints/pointnetlkv2_lk_20261026.pt
 ```
 
 ---
