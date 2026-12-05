@@ -1,0 +1,31 @@
+[project]
+name = "pointnet-registration"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "LouYuanbo1", email = "louyuanbo1@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pypose>=0.9.5",
+    "torch>=2.14.1",
+    "torchaudio>=2.11.0",
+    "torchvision>=0.29.1",
+]
+
+[project.scripts]
+pointnet-registration = "pointnet_registration:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+torch = { index = "pytorch" }
+torchvision = { index = "pytorch" }
+torchaudio = { index = "pytorch" }
+
+[[tool.uv.index]]
+name = "pytorch"
+url = "https://download.pytorch.org/whl/cu126"

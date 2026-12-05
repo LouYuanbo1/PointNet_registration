@@ -8,7 +8,7 @@
 支持：
 - **PointNetLK（忠实复刻论文）** 与 **PointNetLKV2（向量化优化版）** 两种配准网络；
 - **可切换的特征主干**：经典 PointNet（`lk` / `yanx27` 风格）与分层 **PointNet++**（`pn2` 单尺度 SSG / `pn2_msg` 多尺度 MSG）；
-- **PointNetLK 粗配准 + PyTorch3D ICP 精配准** 的完整流水线；
+- **PointNetLK 粗配准 + pypose ICP 精配准** 的完整流水线；
 - 多种配准策略的批量评测与可视化对比（旋转/平移误差、RMSE、Hausdorff / Chamfer 距离等）。
 
 ---
@@ -32,7 +32,7 @@ PointNet_registration/
 │   ├── invmat.py
 │   └── sinc.py
 ├── registration/             # 配准编排（编排，不含算法复刻）
-│   ├── pipeline.py           #   PointNetLK/LKV2 粗配准 + PyTorch3D ICP 精配准流水线
+│   ├── pipeline.py           #   PointNetLK/LKV2 粗配准 + pypose ICP 精配准流水线
 │   └── __init__.py
 ├── utils/                    # 工具（设备 / 命名 / 装配 / 指标 / 变换 / 数据）
 │   ├── device.py             #   设备选择（GPU 优先、回退 CPU）与计时同步
@@ -43,7 +43,7 @@ PointNet_registration/
 │   ├── data.py               #   ModelNet40 点云数据加载与数据集封装
 │   └── __init__.py
 ├── scripts/                  # 可执行脚本
-│   ├── check_env.py          #   环境检测（Python / CUDA / PyTorch / PyTorch3D）
+│   ├── check_env.py          #   环境检测（Python / CUDA / PyTorch / pypose）
 │   ├── train_pointnetlk.py   #   端到端配准训练
 │   ├── example_pipeline.py   #   端到端配准演示（粗配准 + ICP 对比）
 │   ├── benchmark_registration.py  # 批量评测（多种策略对比）
@@ -97,8 +97,8 @@ PointNet_registration/
 `registration/pipeline.py` 将算法全部下沉到 `model` 与 `lie`，仅做「编排」：
 
 1. 用粗配准网络（`--version` 选择，默认 `v2`=PointNetLKV2，`lk`=PointNetLK）对 `src` 与 `tgt` 做粗配准，得到粗位姿；
-2. 把粗位姿作为初值，交给 **PyTorch3D 的 ICP**（`pytorch3d.ops.iterative_closest_point`）精化；
-3. 组合两次变换，返回最终刚体位姿。
+2. 把粗位姿作为初值，交给 **pypose 的 batch ICP**（`pypose.module.ICP`，SVD + 最近邻，批维并行）精化；
+3. pypose 直接返回含初值的完整 src→tgt 变换，无需手动组合两次变换。
 
 设备策略：自建网络默认用 GPU（`utils.device.get_default_device`，无 GPU 自动回退 CPU），`register()` 会把输入点云搬到网络所在设备；传入现成网络时跟随其参数设备。
 
@@ -114,7 +114,7 @@ PointNet_registration/
 | ---- | ---- |
 | `numpy` | 基础数值计算 |
 | `torch` | 深度学习框架 |
-| `pytorch3d` | ICP 精配准（若仅做训练/评测，不含 ICP，可去掉） |
+| `pypose` | batch ICP 精配准（纯 torch 实现，批维并行） |
 
 ```bash
 # 跨平台运行时依赖
@@ -124,7 +124,7 @@ pip install -r requirements.txt
 pip install -r requirements-cu118-linux.txt
 ```
 
-> **注意**：`pytorch3d` 与 `torch` 版本强绑定，安装前请参考官方兼容矩阵，建议先运行 `python scripts/check_env.py` 检测本机 torch / CUDA 版本，再选择匹配的 `pytorch3d` 版本。
+> **注意**：`pypose` 为纯 torch 实现，无需与 CUDA 版本强绑定；安装后建议运行 `python scripts/check_env.py` 做一次最小自检。
 
 ### 检查环境
 
@@ -132,7 +132,7 @@ pip install -r requirements-cu118-linux.txt
 python scripts/check_env.py
 ```
 
-该脚本会打印 Python、CUDA、PyTorch、PyTorch3D 是否可用及设备信息；支持 GPU 时自动用 GPU，无 GPU 自动回退 CPU。
+该脚本会打印 Python、CUDA、PyTorch、pypose 是否可用及设备信息，并用一个最小 batch ICP 自检确认求解可用；支持 GPU 时自动用 GPU，无 GPU 自动回退 CPU。
 
 ---
 
@@ -229,8 +229,8 @@ python scripts/example_pipeline.py [--style lk|yanx27|pn2|pn2_msg] [--version lk
 对配准场景，对比三种策略：
 
 - **A. 仅粗配准（PointNetLK 特征）**
-- **B. 完整流水线（PointNetLK 粗配准 + PyTorch3D ICP 精配准）**
-- **C. 仅 PyTorch3D ICP（单位阵初值，跳过粗配准）**
+- **B. 完整流水线（PointNetLK 粗配准 + pypose ICP 精配准）**
+- **C. 仅 pypose ICP（单位阵初值，跳过粗配准）**
 
 ### 3. 批量评测
 
@@ -281,7 +281,7 @@ python scripts/view_checkpoint.py --checkpoint checkpoints/pointnetlkv2_lk_20261
 - Charles R. Qi, Hao Su, Kaichun Mo and Leonidas J. Guibas. *PointNet: Deep Learning on Point Sets for 3D Classification and Segmentation*. **CVPR 2017**.
 - Yuki Aoki†, Hunter Goforth†, Rangaprasad Arun Srivatsan and Simon Lucey. *PointNetLK: Robust & Efficient Point Cloud Registration using PointNet*. **CVPR 2019**.
 - Yue Wang, Justin Solomon. *PRNet: Self-Supervised Learning for Partial-to-Partial Registration*.
-- PyTorch3D `iterative_closest_point` 文档：https://pytorch3d.org/
+- pypose `module.ICP` 文档：https://pypose.org/docs/main/generated/pypose.module.ICP.html
 
 ---
 
